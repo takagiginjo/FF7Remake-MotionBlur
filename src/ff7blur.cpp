@@ -58,7 +58,7 @@ static const char *SECTION = "CameraBlur";
 
 // The shutter at 100% on both sliders, as a part of a frame's motion.
 static const float TOP_SHUTTER = 0.6f;
-static const int SAMPLES = 20; // taps along each blur
+static const int SAMPLES = 32; // taps along each blur
 
 struct settings
 {
@@ -839,7 +839,7 @@ static void draw_window(effect_runtime *)
                           "The game's Motion Blur option has to stay on either way.");
 
     int blur = int(std::lround(g_settings.strength * 100.0f));
-    if (ImGui::SliderInt("Motion blur", &blur, 0, 100, "%d%%"))
+    if (ImGui::SliderInt("Motion blur intensity", &blur, 0, 100, "%d%%"))
     {
         g_settings.strength = float(blur) / 100.0f;
         reshade::set_config_value(nullptr, SECTION, "BlurAmount", blur);
@@ -853,11 +853,11 @@ static void draw_window(effect_runtime *)
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Multiplies the Motion blur slider.");
 
-    int limit = std::clamp(g_settings.limit.load(), 1, 3) - 1;
-    if (ImGui::Combo("Longest blur", &limit, "Low\0Medium\0High\0"))
+    int limit = std::clamp(g_settings.limit.load(), 1, 3);
+    if (ImGui::SliderInt("Maximum blur length", &limit, 1, 3, "%d%%"))
     {
-        g_settings.limit = limit + 1;
-        reshade::set_config_value(nullptr, SECTION, "BlurLength", limit + 1);
+        g_settings.limit = limit;
+        reshade::set_config_value(nullptr, SECTION, "BlurLength", limit);
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("The longest streak a fast camera turn can make, as a share of the screen height. "
@@ -875,7 +875,7 @@ static void draw_window(effect_runtime *)
                           "0 blurs everything.");
 
     bool debug = g_settings.debug;
-    if (ImGui::Checkbox("Show motion (debug)", &debug))
+    if (ImGui::Checkbox("Show motion vectors (debug)", &debug))
     {
         g_settings.debug = debug;
         reshade::set_config_value(nullptr, SECTION, "Debug", debug ? 1 : 0);
@@ -908,7 +908,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         reshade::register_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
         reshade::register_event<reshade::addon_event::init_effect_runtime>(on_init_effect_runtime);
         reshade::register_event<reshade::addon_event::reshade_present>(on_present);
-        reshade::register_overlay("Camera Blur", draw_window);
+        reshade::register_overlay("Vector Motion Blur", draw_window);
         break;
     case DLL_PROCESS_DETACH:
         reshade::unregister_addon(module);
