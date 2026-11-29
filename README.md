@@ -19,15 +19,15 @@ Install ReShade with full add-on support for the game, then place `00-FF7Remake-
 
 ## Configuration
 
-Open the ReShade overlay (Home by default) and locate **Camera Blur**.
+Open the ReShade overlay (Home by default) and locate **Vector Motion Blur**.
 
 | Setting | Description |
 | --- | --- |
 | Enabled | Turns the effect on or off. |
 | Use this add-on's blur | Selects the custom camera and object blur renderer. |
-| Motion blur | Intensity, 0–100%. |
+| Motion blur intensity | Intensity, 0–100%. |
 | Overall scale | Multiplier, 10–100%. |
-| Longest blur | Low, Medium or High streak limit. |
+| Maximum blur length | 1–3% of screen height. |
 | Keep near things sharp | Near-distance attenuation (0–10 m). |
 | Show motion (debug) | Visualizes motion vectors; leave disabled for normal play. |
 
@@ -52,3 +52,6 @@ Alternatively run the Build workflow in GitHub Actions.
 ## Troubleshooting
 
 Install only one version of this add-on at a time. If the effect does not appear, confirm ReShade was installed with full add-on support and check `ReShade.log`. Include the game version, GPU, add-on build and relevant logs when reporting issues.
+
+## Unified controls
+Vector Motion Blur panel: fixed 32 taps in the custom renderer; existing strength/scale, length, and near-camera protection retain their saved values. Maximum blur length is 1–3% of screen height (native fallback behavior may differ). This revision changes sampling count and UI; compilation and gameplay need validation.
