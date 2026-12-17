@@ -32,7 +32,11 @@ target_include_directories(ff7blur PRIVATE
     deps/reshade/include
     deps/imgui
     ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-target_link_libraries(ff7blur PRIVATE d3d11 dxgi)
+include(FetchContent)
+FetchContent_Declare(safetyhook GIT_REPOSITORY https://github.com/cursey/safetyhook.git GIT_TAG v0.6.9 GIT_SHALLOW TRUE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(safetyhook)
+target_link_libraries(ff7blur PRIVATE d3d11 dxgi safetyhook::safetyhook)
 target_compile_definitions(ff7blur PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(ff7blur PRIVATE /W3 /utf-8)
 set_target_properties(ff7blur PROPERTIES OUTPUT_NAME "00-FF7Remake-CameraBlur" SUFFIX ".addon64")

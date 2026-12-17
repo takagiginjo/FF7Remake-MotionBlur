@@ -74,8 +74,11 @@ struct settings
 };
 static settings g_settings;
 
+#include "../native_look.h"
+
 static void load_settings()
 {
+    native_look::load();
     int enabled = 1, own = 1, strength = 100, scale = 100, limit = 3, near_m = 3, debug = 0;
     reshade::get_config_value(nullptr, SECTION, "Enabled", enabled);
     reshade::get_config_value(nullptr, SECTION, "OwnBlur", own);
@@ -805,6 +808,7 @@ static void on_destroy_device(device *dev)
 static void on_init_effect_runtime(effect_runtime *)
 {
     load_settings();
+    native_look::ensure();
     mb_log("settings: %s, own blur %s, motion blur %d%%, scale %d%%, longest blur %d%%, keep sharp nearer than %d m",
            g_settings.enabled ? "on" : "off", g_settings.own_blur ? "on" : "off",
            int(std::lround(g_settings.strength * 100.0f)), int(std::lround(g_settings.scale * 100.0f)),
@@ -828,6 +832,7 @@ static void on_present(effect_runtime *)
 
 static void draw_window(effect_runtime *)
 {
+    native_look::draw();
     bool enabled = g_settings.enabled;
     if (ImGui::Checkbox("Enabled", &enabled))
     {
@@ -912,7 +917,7 @@ static void draw_window(effect_runtime *)
 
 //----------------------------------------------------------------------------
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 {
     switch (reason)
     {
@@ -933,6 +938,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
         reshade::register_overlay("Vector Motion Blur", draw_window);
         break;
     case DLL_PROCESS_DETACH:
+        if(!reserved) native_look::shutdown();
         reshade::unregister_addon(module);
         if (g_log)
             fclose(g_log);

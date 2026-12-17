@@ -35,6 +35,10 @@ jobs:
       - name: Upload the add-ons
         uses: actions/upload-artifact@v4
         with:
-          name: motionblur
-          path: build/Release/*.addon64
+          name: FF7Remake-NativeLook-experimental
+          path: |
+            build/Release/*.addon64
+            NATIVE-LOOK-NOTICE.txt
+            build/_deps/zydis-src/LICENSE
+            build/_deps/zydis-src/dependencies/zycore/LICENSE
           if-no-files-found: error
