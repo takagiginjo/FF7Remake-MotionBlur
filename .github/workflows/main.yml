@@ -35,7 +35,7 @@ jobs:
       - name: Upload the add-ons
         uses: actions/upload-artifact@v4
         with:
-          name: FF7Remake-NativeLook-experimental
+          name: FF7Remake-DLSS-Viewport-experimental
           path: |
             build/Release/*.addon64
             NATIVE-LOOK-NOTICE.txt

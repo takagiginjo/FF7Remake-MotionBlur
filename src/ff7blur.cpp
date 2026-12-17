@@ -63,6 +63,7 @@ static const float TOP_SHUTTER = 0.6f;
 struct settings
 {
     std::atomic<bool> enabled{true};
+    std::atomic<bool> viewport_fix{true}, dilate{true}, mask_debug{false};
     std::atomic<int> ca{0}; // radial dispersion, percent
     std::atomic<int> quality{0}; // 0 = Performance, 1 = Quality
     std::atomic<bool> own_blur{true};  // take over the game's blur; off = the game's own, with camera motion
@@ -79,6 +80,8 @@ static settings g_settings;
 static void load_settings()
 {
     native_look::load();
+    int fix=1,dilate=1;reshade::get_config_value(nullptr,SECTION,"ViewportFix",fix);reshade::get_config_value(nullptr,SECTION,"ForegroundDilation",dilate);
+    g_settings.viewport_fix=fix!=0;g_settings.dilate=dilate!=0;
     int enabled = 1, own = 1, strength = 100, scale = 100, limit = 3, near_m = 3, debug = 0;
     reshade::get_config_value(nullptr, SECTION, "Enabled", enabled);
     reshade::get_config_value(nullptr, SECTION, "OwnBlur", own);
@@ -243,7 +246,7 @@ static bool g_unsupported = false;
 
 // The View constants' vectors 114 to 118, as bytes.
 static const UINT VIEW_OFFSET = 114 * 16;
-static const UINT VIEW_BYTES = 5 * 16;
+static const UINT VIEW_BYTES = 9 * 16; // c114 through c122
 
 struct statistics
 {
@@ -444,7 +447,7 @@ static void inject(ID3D11DeviceContext *ctx)
     // the blur limits it. When the game's own blur runs, the settings apply here.
     const bool own = g_settings.own_blur;
     const float constants[4] = {own ? 1.0f : g_settings.strength * g_settings.scale * 3.0f,
-                                own ? 0.15f : float(g_settings.limit.load()) / 100.0f, 0.0f, 0.0f};
+                                own ? 0.15f : float(g_settings.limit.load()) / 100.0f, g_settings.viewport_fix?1.0f:0.0f, 0.0f};
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(ctx->Map(g_cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
         return skip("could not update the constant buffer");
@@ -528,7 +531,7 @@ static bool ensure_blur_resources(ID3D11Device *dev, const D3D11_TEXTURE2D_DESC 
     if (!g_blur_cs)
     {
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 32;
+        bd.ByteWidth = 64;
         bd.Usage = D3D11_USAGE_DYNAMIC;
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -680,14 +683,21 @@ static bool replace_filter(ID3D11DeviceContext *ctx)
         return give_back("the blur's resources could not be made");
 
     const float shutter = g_settings.strength * g_settings.scale * TOP_SHUTTER;
-    const float constants[8] = {shutter,
+    D3D11_VIEWPORT vp{}; UINT vp_count=1; ctx->RSGetViewports(&vp_count,&vp);
+    const bool valid_vp=vp_count==1&&std::isfinite(vp.TopLeftX)&&std::isfinite(vp.TopLeftY)&&
+        std::isfinite(vp.Width)&&std::isfinite(vp.Height)&&vp.TopLeftX>=0&&vp.TopLeftY>=0&&
+        vp.Width>=1&&vp.Height>=1&&vp.TopLeftX+vp.Width<=td.Width+0.01f&&vp.TopLeftY+vp.Height<=td.Height+0.01f;
+    const bool fix=g_settings.viewport_fix;
+    float ox=fix&&valid_vp?std::round(vp.TopLeftX):0.f,oy=fix&&valid_vp?std::round(vp.TopLeftY):0.f;
+    float ow=fix&&valid_vp?std::round(vp.Width):float(td.Width),oh=fix&&valid_vp?std::round(vp.Height):float(td.Height);
+    const float constants[16] = {shutter,
                                 float(g_settings.limit.load()) / 100.0f,
                                 float(g_settings.quality.load() ? 16 : 8),
                                 float(g_frame % 64),
                                 float(g_settings.near_m.load()) * 100.0f,
-                                g_settings.debug ? 1.0f : 0.0f,
+                                g_settings.mask_debug ? 2.0f : g_settings.debug ? 1.0f : 0.0f,
                                 float(g_settings.ca.load()) / 100.0f,
-                                0.0f};
+                                fix?1.0f:0.0f,ox,oy,ow,oh,g_settings.dilate?1.0f:0.0f,0.f,0.f,0.f};
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(ctx->Map(g_blur_cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
         return give_back("could not update the blur's constant buffer");
@@ -700,27 +710,28 @@ static bool replace_filter(ID3D11DeviceContext *ctx)
     ctx->CSGetShaderResources(0, 3, old_srv);
     ID3D11UnorderedAccessView *old_uav = nullptr;
     ctx->CSGetUnorderedAccessViews(0, 1, &old_uav);
-    ID3D11Buffer *old_cb[2] = {};
-    ctx->CSGetConstantBuffers(0, 2, old_cb);
+    ID3D11Buffer *old_cb[3] = {};
+    ctx->CSGetConstantBuffers(0, 3, old_cb);
     ID3D11SamplerState *old_smp = nullptr;
     ctx->CSGetSamplers(0, 1, &old_smp);
 
+    if(ox!=0||oy!=0||ow!=td.Width||oh!=td.Height) ctx->CopyResource(g_blur_dst.Get(),tex.Get()); // preserve outside active viewport
     ID3D11ShaderResourceView *in[3] = {srvs[color_slot].Get(), g_vel_srv.Get(), g_depth_srv.Get()};
     ID3D11UnorderedAccessView *uav = g_blur_uav.Get();
-    ID3D11Buffer *cbs[2] = {g_blur_cb.Get(), g_zconv_copy.Get()};
+    ID3D11Buffer *cbs[3] = {g_blur_cb.Get(), g_zconv_copy.Get(), g_view_copy.Get()};
     ID3D11SamplerState *smp = g_sampler.Get();
     const UINT keep = 0xFFFFFFFF;
     ctx->CSSetShader(g_blur_cs.Get(), nullptr, 0);
     ctx->CSSetShaderResources(0, 3, in);
     ctx->CSSetUnorderedAccessViews(0, 1, &uav, &keep);
-    ctx->CSSetConstantBuffers(0, 2, cbs);
+    ctx->CSSetConstantBuffers(0, 3, cbs);
     ctx->CSSetSamplers(0, 1, &smp);
     ctx->Dispatch((td.Width + 7) / 8, (td.Height + 7) / 8, 1);
 
     ctx->CSSetShader(old_cs.Get(), nullptr, 0);
     ctx->CSSetShaderResources(0, 3, old_srv);
     ctx->CSSetUnorderedAccessViews(0, 1, &old_uav, &keep);
-    ctx->CSSetConstantBuffers(0, 2, old_cb);
+    ctx->CSSetConstantBuffers(0, 3, old_cb);
     ctx->CSSetSamplers(0, 1, &old_smp);
     for (ID3D11ShaderResourceView *s : old_srv)
         if (s)
@@ -736,6 +747,11 @@ static bool replace_filter(ID3D11DeviceContext *ctx)
     // The result goes where the game's filter would have written it.
     ctx->CopyResource(tex.Get(), g_blur_dst.Get());
     g_filter_pending = false;
+    if (g_stats.filters_replaced==0) {
+        mb_log("viewport fix: %d output %.0f %.0f %.0fx%.0f target %ux%u velocity allocation %ux%u",fix?1:0,ox,oy,ow,oh,td.Width,td.Height,g_width,g_height);
+        ComPtr<ID3D11Resource> dr;g_depth_srv->GetResource(dr.GetAddressOf());ComPtr<ID3D11Texture2D> dt;
+        if(dr&&SUCCEEDED(dr.As(&dt))){D3D11_TEXTURE2D_DESC dd{};dt->GetDesc(&dd);mb_log("depth allocation %ux%u",dd.Width,dd.Height);}
+    }
     if (++g_stats.filters_replaced == 1)
         mb_log("first blur ran: %ux%u, shutter %d%%, longest blur %d%%, keep sharp nearer than %d m", td.Width, td.Height,
                int(std::lround(shutter * 100.0f)), g_settings.limit.load(), g_settings.near_m.load());
@@ -833,6 +849,12 @@ static void on_present(effect_runtime *)
 static void draw_window(effect_runtime *)
 {
     native_look::draw();
+    bool fix=g_settings.viewport_fix.load();
+    if(ImGui::Checkbox("DLSS viewport correction",&fix)){g_settings.viewport_fix=fix;reshade::set_config_value(nullptr,SECTION,"ViewportFix",fix?1:0);}
+    bool dilation=g_settings.dilate.load();
+    if(ImGui::Checkbox("DLSS foreground protection dilation",&dilation)){g_settings.dilate=dilation;reshade::set_config_value(nullptr,SECTION,"ForegroundDilation",dilation?1:0);}
+    bool mask=g_settings.mask_debug.load();
+    if(ImGui::Checkbox("Show near protection mask (debug)",&mask))g_settings.mask_debug=mask;
     bool enabled = g_settings.enabled;
     if (ImGui::Checkbox("Enabled", &enabled))
     {

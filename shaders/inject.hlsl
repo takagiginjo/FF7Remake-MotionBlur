@@ -25,7 +25,7 @@ cbuffer constants : register(b0)
 {
     float strength;    // 1 = the camera's motion as Unreal works it out
     float max_length;  // longest blur, as a fraction of the screen height
-    float padding0;
+    float viewport_fix;
     float padding1;
 };
 
@@ -33,6 +33,10 @@ cbuffer view_params : register(b1)
 {
     float4 clip_to_prev[4];
     float4 jitter;
+    float4 unused119;
+    float4 unused120;
+    float4 view_min; // UE4 View c121
+    float4 view_size; // UE4 View c122
 };
 
 Texture2D<float4> vel_tex : register(t0);
@@ -56,13 +60,21 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    float2 size = float2(width, height);
-    float2 uv = (float2(id.xy) + 0.5) / size;
+    float2 extent = float2(width,height);
+    float2 origin=0, size=extent;
+    bool valid=viewport_fix>0.5 && all(isfinite(view_min.xy)) && all(isfinite(view_size.xy))
+        && all(view_min.xy>=0) && all(view_size.xy>=1) && all(view_min.xy+view_size.xy<=extent+0.5);
+    if(valid){ origin=round(view_min.xy); size=round(view_size.xy); }
+    if(any(float2(id.xy)<origin)||any(float2(id.xy)>=origin+size)){vel_out[id.xy]=enc;return;}
+    float2 uv = (float2(id.xy)-origin+0.5)/size;
     float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
 
     uint dw, dh;
     depth_tex.GetDimensions(dw, dh);
-    int2 dp = int2(min(uint2(uv * float2(dw, dh)), uint2(dw - 1, dh - 1)));
+    float2 de=float2(dw,dh);
+    bool fits=valid&&all(origin+size<=de+0.5);
+    float2 dOrigin=fits?origin:float2(0,0), dSize=fits?size:de;
+    int2 dp=int2(clamp(floor(dOrigin+uv*dSize),dOrigin,dOrigin+dSize-1));
     float d = depth_tex.Load(int3(dp, 0)).x;
 
     // Where this pixel was last frame, in clip space.

@@ -29,12 +29,22 @@ cbuffer constants : register(b0)
     float near_cm;    // distance below which things are kept sharp
     float debug;      // 1 = show the velocity instead of the image
     float ca_strength;
-    float padding1;
+    float viewport_fix;
+    float4 output_rect; // actual raster viewport: x,y,width,height
+    float dilate;
+    float3 padding;
 };
 
 cbuffer depth_params : register(b1)
 {
     float4 inv_z; // View.InvDeviceZToWorldZTransform
+};
+
+cbuffer render_view : register(b2)
+{
+    float4 unused114_120[7];
+    float4 view_min; // c121
+    float4 view_size; // c122
 };
 
 Texture2D<float4> color_tex : register(t0);
@@ -43,14 +53,18 @@ Texture2D<float4> depth_tex : register(t2);
 SamplerState linear_clamp : register(s0);
 RWTexture2D<float4> target : register(u0);
 
-float4 scene_at(float2 uv)
+float2 scene_uv(float2 uv,float4 rect,float2 extent)
 {
-    float4 c = color_tex.SampleLevel(linear_clamp, uv, 0.0);
+    return (rect.xy+clamp(uv*rect.zw,0.5,rect.zw-0.5))/extent;
+}
+float4 scene_at(float2 uv,float4 rect,float2 extent)
+{
+    float4 c = color_tex.SampleLevel(linear_clamp, scene_uv(uv,rect,extent), 0.0);
     if (ca_strength <= 0.0) return c;
     float2 radial = uv - 0.5;
     float2 offset = radial * dot(radial, radial) * (0.006 * ca_strength);
-    c.r = color_tex.SampleLevel(linear_clamp, saturate(uv + offset), 0.0).r;
-    c.b = color_tex.SampleLevel(linear_clamp, saturate(uv - offset), 0.0).b;
+    c.r = color_tex.SampleLevel(linear_clamp, scene_uv(uv + offset,rect,extent), 0.0).r;
+    c.b = color_tex.SampleLevel(linear_clamp, scene_uv(uv - offset,rect,extent), 0.0).b;
     return c;
 }
 
@@ -60,14 +74,32 @@ float smooth01(float x)
     return x * x * (3.0 - 2.0 * x);
 }
 
-// Distance from the camera, in centimetres, from the depth at a UV.
-float distance_at(float2 uv)
+// Map normalized view UV to the active render rectangle, not its allocation.
+float4 guide_rect(float2 extent)
 {
-    uint dw, dh;
-    depth_tex.GetDimensions(dw, dh);
-    int2 p = clamp(int2(uv * float2(dw, dh)), int2(0, 0), int2(int(dw) - 1, int(dh) - 1));
-    float d = depth_tex.Load(int3(p, 0)).x;
-    return abs(d * inv_z.x + inv_z.y + 1.0 / (d * inv_z.z - inv_z.w));
+    bool valid=viewport_fix>0.5 && all(isfinite(view_min.xy)) && all(isfinite(view_size.xy))
+        && all(view_min.xy>=0) && all(view_size.xy>=1)
+        && all(view_min.xy+view_size.xy<=extent+0.5);
+    return valid?float4(round(view_min.xy),round(view_size.xy)):float4(0,0,extent);
+}
+int2 guide_pixel(float2 uv,float4 rect)
+{
+    return int2(clamp(floor(rect.xy+uv*rect.zw),rect.xy,rect.xy+rect.zw-1));
+}
+float distance_at(float2 uv,float4 rect,bool foreground)
+{
+    int2 p=guide_pixel(uv,rect);
+    float d=depth_tex.Load(int3(p,0)).x;
+    // UE4 reverse Z: the largest device depth belongs to the closest surface.
+    // Only expand the center protection at reduced resolution; taps stay cheap.
+    [branch] if(foreground){
+        int2 lo=int2(rect.xy),hi=int2(rect.xy+rect.zw)-1;
+        d=max(d,depth_tex.Load(int3(clamp(p+int2(-1,0),lo,hi),0)).x);
+        d=max(d,depth_tex.Load(int3(clamp(p+int2(1,0),lo,hi),0)).x);
+        d=max(d,depth_tex.Load(int3(clamp(p+int2(0,-1),lo,hi),0)).x);
+        d=max(d,depth_tex.Load(int3(clamp(p+int2(0,1),lo,hi),0)).x);
+    }
+    return abs(d*inv_z.x+inv_z.y+1.0/(d*inv_z.z-inv_z.w));
 }
 
 // Interleaved gradient noise: spreads the taps so a few of them don't band.
@@ -84,18 +116,25 @@ void main(uint3 id : SV_DispatchThreadID)
     if (id.x >= width || id.y >= height)
         return;
 
-    float2 size = float2(width, height);
-    float2 uv = (float2(id.xy) + 0.5) / size;
-
-    uint vw, vh;
-    vel_tex.GetDimensions(vw, vh);
-    int2 vp = int2(min(uint2(uv * float2(vw, vh)), uint2(vw - 1, vh - 1)));
+    float2 extent=float2(width,height);
+    float4 rect=viewport_fix>0.5?output_rect:float4(0,0,extent);
+    if(any(float2(id.xy)<rect.xy)||any(float2(id.xy)>=rect.xy+rect.zw))return;
+    float2 size=rect.zw;
+    float2 uv=(float2(id.xy)-rect.xy+0.5)/size;
+    uint vw,vh,dw,dh;
+    vel_tex.GetDimensions(vw,vh);
+    depth_tex.GetDimensions(dw,dh);
+    float4 vr=guide_rect(float2(vw,vh)),dr=guide_rect(float2(dw,dh));
+    bool reduced=viewport_fix>0.5&&any(dr.zw+1.0<size);
+    bool foreground=reduced&&dilate>0.5&&near_cm>0;
+    int2 vp=guide_pixel(uv,vr);
     float2 enc = vel_tex.Load(int3(vp, 0)).xy;
     float2 v_clip = (enc - 0.499992) * 4.008016;
     // Clip space to UV: half as long, and y runs the other way.
     float2 mv = float2(v_clip.x * 0.5, v_clip.y * -0.5);
 
-    float4 here = scene_at(uv);
+    float4 here = scene_at(uv,rect,extent);
+    if(debug>1.5){float m=1.0-smooth01((distance_at(uv,dr,foreground)-near_cm)/(0.4*near_cm+1.0));target[id.xy]=float4(m,m,m,1);return;}
 
     if (debug > 0.5)
     {
@@ -106,7 +145,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
     // The blur's length: the velocity, the shutter, and the fade that keeps
     // near things sharp.
-    float fade = smooth01((distance_at(uv) - near_cm) / (0.4 * near_cm + 1.0));
+    float fade = smooth01((distance_at(uv,dr,foreground) - near_cm) / (0.4 * near_cm + 1.0));
     float2 v = mv * shutter * fade;
 
     float aspect = size.x / size.y;
@@ -137,8 +176,8 @@ void main(uint3 id : SV_DispatchThreadID)
         float2 tap_uv = uv + v * t;
         // A near tap does not count: it would drag the near thing into the
         // blur of what is behind it.
-        float w = smooth01((distance_at(tap_uv) - near_cm) / (3.0 * near_cm + 1.0));
-        sum += scene_at(tap_uv).rgb * w;
+        float w = smooth01((distance_at(tap_uv,dr,false) - near_cm) / (3.0 * near_cm + 1.0));
+        sum += scene_at(tap_uv,rect,extent).rgb * w;
         weight += w;
     }
     // Every tap near: nothing to blur with.
