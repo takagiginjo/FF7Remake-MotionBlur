@@ -28,7 +28,7 @@ cbuffer constants : register(b0)
     float frame;      // changes every frame, moves the noise
     float near_cm;    // distance below which things are kept sharp
     float debug;      // 1 = show the velocity instead of the image
-    float padding0;
+    float ca_strength;
     float padding1;
 };
 
@@ -42,6 +42,17 @@ Texture2D<float4> vel_tex : register(t1);
 Texture2D<float4> depth_tex : register(t2);
 SamplerState linear_clamp : register(s0);
 RWTexture2D<float4> target : register(u0);
+
+float4 scene_at(float2 uv)
+{
+    float4 c = color_tex.SampleLevel(linear_clamp, uv, 0.0);
+    if (ca_strength <= 0.0) return c;
+    float2 radial = uv - 0.5;
+    float2 offset = radial * dot(radial, radial) * (0.003 * ca_strength);
+    c.r = color_tex.SampleLevel(linear_clamp, saturate(uv + offset), 0.0).r;
+    c.b = color_tex.SampleLevel(linear_clamp, saturate(uv - offset), 0.0).b;
+    return c;
+}
 
 float smooth01(float x)
 {
@@ -84,7 +95,7 @@ void main(uint3 id : SV_DispatchThreadID)
     // Clip space to UV: half as long, and y runs the other way.
     float2 mv = float2(v_clip.x * 0.5, v_clip.y * -0.5);
 
-    float4 here = color_tex.SampleLevel(linear_clamp, uv, 0.0);
+    float4 here = scene_at(uv);
 
     if (debug > 0.5)
     {
@@ -113,7 +124,7 @@ void main(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    const int n = 32;
+    const int n = samples >= 12.0 ? 16 : 8;
     float jitter = noise(id.xy, frame) - 0.5;
     float3 sum = float3(0.0, 0.0, 0.0);
     float weight = 0.0;
@@ -127,7 +138,7 @@ void main(uint3 id : SV_DispatchThreadID)
         // A near tap does not count: it would drag the near thing into the
         // blur of what is behind it.
         float w = smooth01((distance_at(tap_uv) - near_cm) / (3.0 * near_cm + 1.0));
-        sum += color_tex.SampleLevel(linear_clamp, tap_uv, 0.0).rgb * w;
+        sum += scene_at(tap_uv).rgb * w;
         weight += w;
     }
     // Every tap near: nothing to blur with.
