@@ -63,6 +63,7 @@ static const float TOP_SHUTTER = 0.6f;
 struct settings
 {
     std::atomic<bool> enabled{true};
+    std::atomic<int> ca{0}; // radial dispersion, percent
     std::atomic<int> quality{0}; // 0 = Performance, 1 = Quality
     std::atomic<bool> own_blur{true};  // take over the game's blur; off = the game's own, with camera motion
     std::atomic<float> strength{1.0f}; // 0..1, share of the top setting
@@ -83,6 +84,9 @@ static void load_settings()
     reshade::get_config_value(nullptr, SECTION, "BlurLength", limit);
     reshade::get_config_value(nullptr, SECTION, "KeepNearSharp", near_m);
     reshade::get_config_value(nullptr, SECTION, "Debug", debug);
+    int ca = 0;
+    reshade::get_config_value(nullptr, SECTION, "ChromaticAberration", ca);
+    g_settings.ca = std::clamp(ca, 0, 100);
     int quality = 0;
     reshade::get_config_value(nullptr, SECTION, "MotionBlurQuality", quality);
     g_settings.quality = std::clamp(quality, 0, 1);
@@ -679,7 +683,7 @@ static bool replace_filter(ID3D11DeviceContext *ctx)
                                 float(g_frame % 64),
                                 float(g_settings.near_m.load()) * 100.0f,
                                 g_settings.debug ? 1.0f : 0.0f,
-                                0.0f,
+                                float(g_settings.ca.load()) / 100.0f,
                                 0.0f};
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(ctx->Map(g_blur_cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
@@ -847,6 +851,13 @@ static void draw_window(effect_runtime *)
     {
         g_settings.quality = quality;
         reshade::set_config_value(nullptr, SECTION, "MotionBlurQuality", quality);
+    }
+
+    int ca = g_settings.ca.load();
+    if (ImGui::SliderInt("Chromatic aberration", &ca, 0, 100, "%d%%"))
+    {
+        g_settings.ca = ca;
+        reshade::set_config_value(nullptr, SECTION, "ChromaticAberration", ca);
     }
 
     int blur = int(std::lround(g_settings.strength * 100.0f));
