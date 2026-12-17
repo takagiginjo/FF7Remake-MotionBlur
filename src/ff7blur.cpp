@@ -58,11 +58,12 @@ static const char *SECTION = "CameraBlur";
 
 // The shutter at 100% on both sliders, as a part of a frame's motion.
 static const float TOP_SHUTTER = 0.6f;
-static const int SAMPLES = 32; // taps along each blur
+// Motion blur quality is selected at runtime (8 or 16 taps).
 
 struct settings
 {
     std::atomic<bool> enabled{true};
+    std::atomic<int> quality{0}; // 0 = Performance, 1 = Quality
     std::atomic<bool> own_blur{true};  // take over the game's blur; off = the game's own, with camera motion
     std::atomic<float> strength{1.0f}; // 0..1, share of the top setting
     std::atomic<float> scale{1.0f};    // 0..1, share of the top setting; multiplies the strength
@@ -82,6 +83,9 @@ static void load_settings()
     reshade::get_config_value(nullptr, SECTION, "BlurLength", limit);
     reshade::get_config_value(nullptr, SECTION, "KeepNearSharp", near_m);
     reshade::get_config_value(nullptr, SECTION, "Debug", debug);
+    int quality = 0;
+    reshade::get_config_value(nullptr, SECTION, "MotionBlurQuality", quality);
+    g_settings.quality = std::clamp(quality, 0, 1);
     g_settings.enabled = enabled != 0;
     g_settings.own_blur = own != 0;
     g_settings.strength = float(std::clamp(strength, 0, 100)) / 100.0f;
@@ -671,7 +675,7 @@ static bool replace_filter(ID3D11DeviceContext *ctx)
     const float shutter = g_settings.strength * g_settings.scale * TOP_SHUTTER;
     const float constants[8] = {shutter,
                                 float(g_settings.limit.load()) / 100.0f,
-                                float(SAMPLES),
+                                float(g_settings.quality.load() ? 16 : 8),
                                 float(g_frame % 64),
                                 float(g_settings.near_m.load()) * 100.0f,
                                 g_settings.debug ? 1.0f : 0.0f,
@@ -837,6 +841,13 @@ static void draw_window(effect_runtime *)
         ImGui::SetTooltip("On: this add-on does the blur, camera and objects, with the settings below. "
                           "Off: the game's own blur, with the camera's motion added to it. "
                           "The game's Motion Blur option has to stay on either way.");
+
+    int quality = g_settings.quality.load();
+    if (ImGui::Combo("Motion blur quality", &quality, "Performance (8)\0Quality (16)\0"))
+    {
+        g_settings.quality = quality;
+        reshade::set_config_value(nullptr, SECTION, "MotionBlurQuality", quality);
+    }
 
     int blur = int(std::lround(g_settings.strength * 100.0f));
     if (ImGui::SliderInt("Motion blur intensity", &blur, 0, 100, "%d%%"))
