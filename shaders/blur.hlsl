@@ -48,7 +48,7 @@ float4 scene_at(float2 uv)
     float4 c = color_tex.SampleLevel(linear_clamp, uv, 0.0);
     if (ca_strength <= 0.0) return c;
     float2 radial = uv - 0.5;
-    float2 offset = radial * dot(radial, radial) * (0.012 * ca_strength);
+    float2 offset = radial * dot(radial, radial) * (0.006 * ca_strength);
     c.r = color_tex.SampleLevel(linear_clamp, saturate(uv + offset), 0.0).r;
     c.b = color_tex.SampleLevel(linear_clamp, saturate(uv - offset), 0.0).b;
     return c;
